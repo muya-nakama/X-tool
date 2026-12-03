@@ -106,9 +106,26 @@ class DownloadService : Service() {
                     ?: throw IllegalStateException("選択したアカウントが見つかりません。アカウントを選び直してください。")
             }
             if (session != null) cookieFile = File(task, "session.txt").apply { writeText(SessionCookies.filter(session, MediaLink.detect(url!!)?.id ?: "x")) }
-            var gofile = if (GofileCenter.supports(url!!)) GofileCenter.resolve(url, ::checkCancel) else null
+            val pikapika = if (Pikapika.supports(url!!)) {
+                val page = Pikapika.REFERER + "room/" + Pikapika.roomId(url)
+                Pikapika.parse(url, Pikapika.read(page, ::checkCancel).toString(Charsets.UTF_8))
+            } else null
+            var archiveDuration = 0.0
+            val archiveTracks = pikapika?.let {
+                val (duration, firstSegment) = Pikapika.archiveManifest(it.url, Pikapika.read(it.url, ::checkCancel).toString(Charsets.UTF_8))
+                archiveDuration = duration
+                show("ピカピカの音声・映像の形式を確認しています…")
+                val sample = File(task, "track-probe.ts")
+                try {
+                    sample.writeBytes(Pikapika.read(firstSegment, ::checkCancel, prefix = true))
+                    checkCancel()
+                    PikapikaProbe.tracks(sample)
+                } finally { sample.delete() }
+            }
+            var gofile = if (GofileCenter.supports(url)) GofileCenter.resolve(url, ::checkCancel) else null
             checkCancel()
-            val infoRequest = baseRequest(gofile?.url ?: url).addOption("--dump-single-json").addOption("--skip-download")
+            val infoRequest = baseRequest(pikapika?.url ?: gofile?.url ?: url).addOption("--dump-single-json").addOption("--skip-download")
+            if (pikapika != null) infoRequest.addOption("--referer", Pikapika.REFERER)
             if (gofile != null) infoRequest.addOption("--referer", gofile.referer)
             val spankbang = SpankBangPolicy.supports(url)
             val extracted = try {
@@ -116,7 +133,7 @@ class DownloadService : Service() {
                 else YoutubeDL.execute(infoRequest, processId, null).out
             } catch (error: Exception) {
                 checkCancel()
-                if (gofile != null || spankbang || !DownloadFailure.unsupported(error) || !GofileCenter.compatibleCandidate(url)) throw error
+                if (pikapika != null || gofile != null || spankbang || !DownloadFailure.unsupported(error) || !GofileCenter.compatibleCandidate(url)) throw error
                 show("このサイトの動画情報を確認しています…")
                 val compatible = try { GofileCenter.resolveCompatible(url, ::checkCancel) }
                     catch (probeError: Exception) { checkCancel(); throw error }
@@ -125,8 +142,11 @@ class DownloadService : Service() {
                     .addOption("--referer", compatible.referer)
                 YoutubeDL.execute(fallback, processId, null).out
             }
-            val info = if (gofile == null) extracted else gofile.annotate(JSONObject(extracted))
-                .put("webpage_url", url).toString()
+            val info = when {
+                pikapika != null -> pikapika.annotate(JSONObject(extracted), archiveDuration, archiveTracks!!).put("webpage_url", url).toString()
+                gofile != null -> gofile.annotate(JSONObject(extracted)).put("webpage_url", url).toString()
+                else -> extracted
+            }
             checkCancel()
             val media = MediaFormats.parse(url, JSONObject(info))
             if (analyzing) {
@@ -165,6 +185,7 @@ class DownloadService : Service() {
                 .addOption("--no-mtime")
                 .apply {
                     gofile?.let { addOption("--referer", it.referer) }
+                    if (pikapika != null) addOption("--referer", Pikapika.REFERER)
                     if (alternate) {
                         addOption("--downloader", "ffmpeg")
                         addOption("--downloader-args", "ffmpeg_i:-xerror -rw_timeout 60000000")
