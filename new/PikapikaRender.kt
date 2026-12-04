@@ -44,6 +44,7 @@ object PikapikaRender {
     }
     private fun placeholder(input:File):Boolean = MediaMetadataRetriever().use { r ->
         r.setDataSource(input.absolutePath)
+        if (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) != "yes") return@use true
         val duration=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0
         for(ms in listOf(0L,duration/2,maxOf(0,duration-1000))) {
             val b=r.getScaledFrameAtTime(ms*1000,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,16,16)?:continue

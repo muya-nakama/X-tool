@@ -42,7 +42,9 @@ class PikapikaTest {
         assertEquals("1234", both.uploader)
         assertNotNull(both.preview)
         val audio = MediaFormats.parse(page, archive.annotate(raw(), 8.7, PikapikaTracks(null, "aac")))
-        assertTrue(audio.choices.all { it.audio })
+        assertTrue(audio.choices.any { it.audio })
+        assertTrue(audio.choices.any { !it.audio && it.label.contains("コメント") })
+        assertNull(audio.preview?.video)
         assertNotNull(audio.audioPreview)
         assertEquals(DownloadIdentity.media(archive.annotate(raw(), 8.7, PikapikaTracks(null, "aac")), page),
             DownloadIdentity.media(archive.annotate(raw().put("url", "https://record.cdn.hongdoufm.com/new.m3u8"), 8.7, PikapikaTracks(null, "aac")), page))

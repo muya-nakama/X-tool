@@ -38,4 +38,22 @@ class PikapikaRenderTest {
             }
         } finally {background.recycle();dir.deleteRecursively()}
     }
+    @Test fun radioWithoutVideoAlsoExportsABackgroundMovie() {
+        val inst=InstrumentationRegistry.getInstrumentation()
+        val dir=File(inst.targetContext.cacheDir,"pikapika-audio-compose").apply{mkdirs()}
+        val input=File(dir,"audio.m4a");val output=File(dir,"visual.mp4")
+        val bitmap=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.BLUE)}
+        val archive=PikapikaArchive("123","https://record.cdn.hongdoufm.com/a.m3u8","音声配信","1","https://res.cdn.hongdoufm.com/test.png")
+        try {
+            inst.context.assets.open("preview-test-audio.m4a").use{i->input.outputStream().use{i.copyTo(it)}}
+            PikapikaRender.render(inst.targetContext,input,output,archive,PikapikaTimeline(emptyList(),emptyList()),2000,mapOf(archive.thumbnail!! to bitmap),{}, {})
+            MediaMetadataRetriever().use{r->
+                r.setDataSource(output.absolutePath)
+                assertEquals("yes",r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
+                assertEquals("yes",r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+                assertTrue(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)!!.toLong()>=1800)
+            }
+        }finally{bitmap.recycle();dir.deleteRecursively()}
+    }
+
 }
