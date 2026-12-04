@@ -61,6 +61,13 @@ object MediaFormats {
             val bytes = size(a, duration)
             choices.add(MediaChoice(a.getString("format_id"), "${audioLabel(a)} · ${sizeLabel(bytes)}（取得通信量・音声抽出）", true, bytes, "best"))
         }
+        if (Pikapika.supports(url)) {
+            if (choices.none { !it.audio }) choices.firstOrNull { it.audio }?.let {
+                choices.add(0, it.copy(label = "コメント・背景付き動画 · mp4 · " + sizeLabel(it.bytes), audio = false, extension = "mp4"))
+            }
+            for (i in choices.indices) if (!choices[i].audio)
+                choices[i] = choices[i].copy(label = "コメント・背景付き動画（720×1280） · mp4 · " + sizeLabel(choices[i].bytes), extension = "mp4")
+        }
         require(choices.isNotEmpty()) { "保存できる動画・音声の形式が見つかりませんでした。" }
         return MediaInfo(url, json.optString("title", "動画・音声"), ThumbnailPolicy.sources(json).firstOrNull(), duration, choices,
             json.optString("uploader_id", json.optString("uploader", "投稿者不明")).replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(80).trim('.', ' '), DownloadIdentity.media(json, url), ThumbnailPolicy.sources(json), ThumbnailPolicy.headers(json, url), PreviewPolicy.select(url, json), PreviewPolicy.audio(url, json))

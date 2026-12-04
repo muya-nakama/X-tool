@@ -18,6 +18,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+@androidx.media3.common.util.UnstableApi
 class DownloadService : Service() {
     companion object {
         const val ANALYZE = "jp.muya.xsaver.ANALYZE"
@@ -150,14 +151,14 @@ class DownloadService : Service() {
             checkCancel()
             val media = MediaFormats.parse(url, JSONObject(info))
             if (analyzing) {
-                result = DownloadState(message = "形式を選んで保存できます。", preview = media)
+                result = DownloadState(message = if (pikapika != null) "動画保存では背景と取得できた過去コメントを付けます。プレビューは元の音声・映像です。" else "形式を選んで保存できます。", preview = media)
                 finished = true
                 return
             }
             val choice = media.choices.find { it.selector == selection && it.audio == audioOnly }
                 ?: throw IllegalStateException("選択した形式が変わりました。動画を読み込み直してください。")
             val history = DownloadHistoryStore(this)
-            val historyKey = DownloadIdentity.selection(media.identity, choice.selector, choice.audio, choice.extension)
+            val historyKey = DownloadIdentity.selection(media.identity, choice.selector + if (pikapika != null && !audioOnly) ":comments-background-v1" else "", choice.audio, choice.extension)
             val lookup = history.inspect(historyKey)
             when (lookup.presence) {
                 DownloadPresence.EXISTS -> {
@@ -261,7 +262,7 @@ class DownloadService : Service() {
                 }
             }
             checkCancel()
-            val files = output.listFiles()?.filter { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "m4a", "mp3", "opus", "ogg", "flac", "wav", "aac", "mov", "mka") && it.length() > 0 }.orEmpty()
+            var files = output.listFiles()?.filter { it.isFile && it.extension.lowercase() in setOf("mp4", "mkv", "webm", "m4a", "mp3", "opus", "ogg", "flac", "wav", "aac", "mov", "mka") && it.length() > 0 }.orEmpty()
             if (files.isEmpty()) throw IllegalStateException("保存できるファイルが生成されませんでした。")
             if (usedAlternate) {
                 show("動画・音声が最後まで取得できたか確認しています…")
@@ -277,6 +278,28 @@ class DownloadService : Service() {
                 check(DownloadFailure.completeDuration(media.duration, actualMs)) {
                     "別の保存エンジンで取得しましたが、最後まで揃ったことを確認できなかったため保存しませんでした。"
                 }
+            }
+            var overlayNotice = ""
+            if (pikapika != null && !audioOnly) {
+                show("過去コメントと配信背景を読み込んでいます…")
+                val timeline = PikapikaTimeline.load(pikapika, (media.duration * 1000).toLong(), ::checkCancel)
+                val images = PikapikaRender.images(pikapika, timeline, ::checkCancel)
+                try {
+                    val source = files.singleOrNull() ?: throw IllegalStateException("合成元の動画を確認できませんでした。")
+                    val composedDir = File(task, "composed").apply { check(mkdirs()) }
+                    val composed = File(composedDir, source.nameWithoutExtension + " [コメント・背景付き].mp4")
+                    show("コメントと配信背景を動画に付けています…")
+                    PikapikaRender.render(this, source, composed, pikapika, timeline, (media.duration * 1000).toLong(), images, ::checkCancel) { p ->
+                        show("コメントと配信背景を動画に付けています… $p%")
+                    }
+                    val actualMs = MediaMetadataRetriever().use { retriever ->
+                        retriever.setDataSource(composed.absolutePath)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    }
+                    check(DownloadFailure.completeDuration(media.duration, actualMs)) { "動画の最後まで合成できなかったため保存しませんでした。" }
+                    files = listOf(composed)
+                    if (timeline.comments.isEmpty()) overlayNotice = "\n元サイトから過去コメントが返らなかったため、背景付きで保存しました。動画内にも表示しています。"
+                } finally { images.values.forEach { it.recycle() } }
             }
             fun mediaMime(file: File): String = when (file.extension.lowercase()) {
                 "mkv" -> "video/x-matroska"; "webm" -> if (audioOnly) "audio/webm" else "video/webm"
@@ -317,7 +340,7 @@ class DownloadService : Service() {
                 history.record(SavedDownload(historyKey, published.mapIndexed { i, uri -> history.describe(uri, mediaMime(files[i])) }, System.currentTimeMillis()))
             }.isSuccess
             val message = if (files.size == 1) "${files.first().name}\nダウンロードしました。" else "${files.size}件のファイルをダウンロードしました。"
-            result = DownloadState(message = message + if (recorded) "" else "\n重複確認用の記録を保存できませんでした。", file = published.first(), mime = mime)
+            result = DownloadState(message = message + overlayNotice + if (recorded) "" else "\n重複確認用の記録を保存できませんでした。", file = published.first(), mime = mime)
         } catch (e: Exception) {
             val message = when {
                 networkInterrupted -> "Wi-Fi・有線接続が切れたため停止しました。通信量を確認して保存し直してください。"
