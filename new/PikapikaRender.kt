@@ -11,7 +11,6 @@ import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.*
-import com.google.common.collect.ImmutableList
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -67,7 +66,7 @@ object PikapikaRender {
                 return bitmap
             }
         }
-        val effects=Effects(emptyList(),listOf(Presentation.createForWidthAndHeight(720,1280,Presentation.LAYOUT_SCALE_TO_FIT),OverlayEffect(ImmutableList.of(overlay))))
+        val effects=Effects(emptyList(),listOf(Presentation.createForWidthAndHeight(720,1280,Presentation.LAYOUT_SCALE_TO_FIT),OverlayEffect(listOf<androidx.media3.effect.TextureOverlay>(overlay))))
         val source=MediaItem.fromUri(input.toURI().toString())
         val video=EditedMediaItem.Builder(source).setEffects(effects).build()
         val thread=HandlerThread("pikapika-compose").apply{start()};val handler=Handler(thread.looper)
