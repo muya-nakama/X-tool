@@ -155,6 +155,33 @@ class GofileCenterTest {
         assertFalse(GofileCenter.supports("https://tweetjp.com.evil.test/xyz123"))
         assertFalse(GofileCenter.supports("https://not-tweetjp.com/xyz123"))
     }
+    @Test fun twitterfileReadsOnlyItsApplicationBundleAndMetadata() {
+        val calls = mutableListOf<String>()
+        val media = GofileCenter.resolve("https://www.twitterfile.com/?link=axyz123.html", read = { url ->
+            calls.add(url)
+            when (calls.size) {
+                1 -> "<script src='/assets/popunder-rotation-test.js'></script><script src='/assets/ad-runtime-test.js'></script><script src='/assets/app-test.js'></script>"
+                2 -> """const origin = "https://rwzugqnp.fun800.click";"""
+                else -> response().also { it.getJSONObject("data").getJSONObject("info").getJSONObject("netDiskInfo").put("length", "07:53") }.toString()
+            }
+        })
+        assertEquals(listOf(
+            "https://twitterfile.com/?link=axyz123.html",
+            "https://twitterfile.com/assets/app-test.js",
+            "https://rwzugqnp.fun800.click/app-api/flow/land-page/getInfo?externalLinks=xyz123&domain=twitterfile.com"
+        ), calls)
+        assertEquals("https://twitterfile.com/", media.referer)
+        assertEquals("twitterfile.com", MediaLink.folder("https://twitterfile.com/xyz123"))
+        assertEquals("twitterfile.com", media.annotate(JSONObject()).getString("extractor_key"))
+        assertEquals(473.0, media.duration, 0.0)
+    }
+    @Test fun twitterfileAcceptsThePageLinkForms() {
+        for (link in listOf("xyz123", "axyz123.html", "video/xyz123.html", "?link=xyz123", "?externalLinks=xyz123")) {
+            assertEquals("xyz123", GofileCenter.linkId("https://twitterfile.com/$link"))
+        }
+        assertFalse(GofileCenter.supports("https://twitterfile.com.evil.test/xyz123"))
+        assertFalse(GofileCenter.supports("https://not-twitterfile.com/xyz123"))
+    }
     @Test(expected = IllegalArgumentException::class) fun tweetjpRejectsInjectedLinkParameter() {
         GofileCenter.linkId("https://tweetjp.com/?link=xyz123%26domain%3Devil.test")
     }
