@@ -27,7 +27,8 @@ data class GofileCenterMedia(val id: String, val url: String, val title: String,
 /** Public landing-page metadata only. No login, tracking requests, media bytes or cache. */
 object GofileCenter {
     const val REFERER = "https://gofile.center/"
-    private val domains = setOf("gofile.center", "gofile.diy", "twfiles.com", "twimgfile.com", "gofile.guru", "gofile.bid", "gofile.meme", "tweetjp.com")
+    private val domains = setOf("gofile.center", "gofile.diy", "twfiles.com", "twimgfile.com", "gofile.guru", "gofile.bid", "gofile.meme", "tweetjp.com", "twitterfile.com")
+    private val appSites = setOf("tweetjp.com", "twitterfile.com")
     fun serviceName(url: String): String = when (URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")) {
         "twfiles.com" -> "TwFiles"
         "twimgfile.com" -> "TwimgFile"
@@ -35,6 +36,7 @@ object GofileCenter {
         "gofile.bid" -> "gofile.bid"
         "gofile.meme" -> "gofile.meme"
         "tweetjp.com" -> "tweetjp.com"
+        "twitterfile.com" -> "twitterfile.com"
         else -> "GoFile Center"
     }
     fun compatibleCandidate(url: String): Boolean = runCatching {
@@ -61,8 +63,8 @@ object GofileCenter {
         require(supports(url))
         val uri = URI(url)
         require(uri.scheme == "https" && uri.userInfo == null && uri.port in setOf(-1, 443))
-        val tweetjp = uri.host.lowercase(Locale.ROOT).removePrefix("www.") == "tweetjp.com"
-        val sharedId = if (tweetjp) {
+        val appSite = uri.host.lowercase(Locale.ROOT).removePrefix("www.") in appSites
+        val sharedId = if (appSite) {
             val params = uri.rawQuery.orEmpty().split('&').map { part ->
                 val pair = part.split('=', limit = 2)
                 URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair.getOrElse(1) { "" }, "UTF-8")
@@ -70,9 +72,9 @@ object GofileCenter {
             params.firstOrNull { it.first == "link" && it.second.isNotEmpty() }?.second
                 ?: params.firstOrNull { it.first == "externalLinks" && it.second.isNotEmpty() }?.second
         } else null
-        val pathId = if (tweetjp) uri.path.orEmpty().trim('/').substringAfterLast('/') else uri.path.orEmpty().trim('/')
+        val pathId = if (appSite) uri.path.orEmpty().trim('/').substringAfterLast('/') else uri.path.orEmpty().trim('/')
         val candidate = sharedId ?: pathId
-        val id = if (tweetjp) candidate.replace(Regex("(?<=.)\\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"), "") else candidate
+        val id = if (appSite) candidate.replace(Regex("(?<=.)\\.[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"), "") else candidate
         require(id.matches(Regex("[A-Za-z0-9_-]{1,120}"))) { "このサイトの動画ページのリンクを指定してください。" }
         return if (id.length > 6 && id.startsWith("a")) id.substring(1) else id
     }
@@ -82,11 +84,11 @@ object GofileCenter {
     private fun resolvePage(url: String, id: String, pageReferer: String, service: String, checkCancel: () -> Unit, read: (String) -> String): GofileCenterMedia {
         checkCancel()
         val page = URI(url)
-        val tweetjp = URI(pageReferer).host == "tweetjp.com"
+        val appSite = URI(pageReferer).host in appSites
         val pageUrl = pageReferer + page.rawPath.orEmpty().trim('/') +
-            if (tweetjp && page.rawQuery != null) "?" + page.rawQuery else ""
+            if (appSite && page.rawQuery != null) "?" + page.rawQuery else ""
         val html = read(pageUrl)
-        val scriptPattern = if (tweetjp) Regex("/assets/app-[A-Za-z0-9_-]+\\.js")
+        val scriptPattern = if (appSite) Regex("/assets/app-[A-Za-z0-9_-]+\\.js")
             else Regex("/assets/index-[A-Za-z0-9_-]+\\.js")
         val script = Regex("<script[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
             .findAll(html).map { it.groupValues[1] }.firstOrNull { scriptPattern.matches(it) }
