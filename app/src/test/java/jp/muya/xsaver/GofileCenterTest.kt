@@ -71,6 +71,20 @@ class GofileCenterTest {
         assertFalse(GofileCenter.supports("https://twifiles.com/xyz123"))
         assertFalse(GofileCenter.supports("https://twfiles.com.evil.test/xyz123"))
     }
+    @Test fun twimgfileReadsCurrentBundleWithoutAds() {
+        val calls = mutableListOf<String>()
+        val media = GofileCenter.resolve("https://twimgfile.com/?link=axyz123.html", read = { url ->
+            calls.add(url)
+            when (calls.size) {
+                1 -> "<script src='/assets/ad-runtime-abc.js'></script><script src='/assets/app-123abc.js' defer></script>"
+                2 -> """const origin = "https://example.fun800.click";"""
+                else -> response().toString()
+            }
+        })
+        assertEquals("https://twimgfile.com/assets/app-123abc.js", calls[1])
+        assertEquals("https://example.fun800.click/app-api/flow/land-page/getInfo?externalLinks=xyz123&domain=twimgfile.com", calls[2])
+        assertEquals("TwimgFile", media.service)
+    }
     @Test fun twimgfileUsesItsOwnBackendAndIdentity() {
         val calls = mutableListOf<String>()
         val media = GofileCenter.resolve("https://twimgfile.com/xyz123", read = { url ->
