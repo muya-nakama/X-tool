@@ -28,7 +28,7 @@ data class GofileCenterMedia(val id: String, val url: String, val title: String,
 object GofileCenter {
     const val REFERER = "https://gofile.center/"
     private val domains = setOf("gofile.center", "gofile.diy", "twfiles.com", "twimgfile.com", "gofile.guru", "gofile.bid", "gofile.meme", "tweetjp.com", "twitterfile.com")
-    private val appSites = setOf("tweetjp.com", "twitterfile.com")
+    private val appSites = setOf("tweetjp.com", "twitterfile.com", "twimgfile.com")
     fun serviceName(url: String): String = when (URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")) {
         "twfiles.com" -> "TwFiles"
         "twimgfile.com" -> "TwimgFile"
@@ -88,8 +88,7 @@ object GofileCenter {
         val pageUrl = pageReferer + page.rawPath.orEmpty().trim('/') +
             if (appSite && page.rawQuery != null) "?" + page.rawQuery else ""
         val html = read(pageUrl)
-        val scriptPattern = if (appSite) Regex("/assets/app-[A-Za-z0-9_-]+\\.js")
-            else Regex("/assets/index-[A-Za-z0-9_-]+\\.js")
+        val scriptPattern = Regex("/assets/(?:app|index)-[A-Za-z0-9_-]+\\.js")
         val script = Regex("<script[^>]+src=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
             .findAll(html).map { it.groupValues[1] }.firstOrNull { scriptPattern.matches(it) }
             ?: throw IllegalStateException("このサイトのページ構成が変わったため読み込めません。アプリの更新を確認してください。")
