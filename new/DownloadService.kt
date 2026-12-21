@@ -55,6 +55,7 @@ class DownloadService : Service() {
         if (working) return START_NOT_STICKY
         val updating = intent?.action == UPDATE
         val analyzing = intent?.action == ANALYZE
+        val itemKey = intent?.getStringExtra("itemKey")
         val selection = intent?.getStringExtra("format")
         val audioOnly = intent?.getBooleanExtra("audio", false) == true
         val mobileApproved = intent?.getBooleanExtra("mobileApproved", false) == true
@@ -73,7 +74,7 @@ class DownloadService : Service() {
         startForeground(NOTICE, notification(first))
         StateHub.publish(DownloadState(true, first))
         wake = (getSystemService(POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "xsaver:download").apply { acquire(6 * 60 * 60 * 1000L) }
-        Thread({ synchronized(EngineGate.lock) { runJob(url, updating, accountId, analyzing, selection, audioOnly, mobileApproved, removedApprovedKey) } }, "x-saver-job").start()
+        Thread({ synchronized(EngineGate.lock) { runJob(itemKey, url, updating, accountId, analyzing, selection, audioOnly, mobileApproved, removedApprovedKey) } }, "x-saver-job").start()
         return START_NOT_STICKY
     }
     private fun cancelProcesses() {
@@ -81,7 +82,7 @@ class DownloadService : Service() {
         SpankBangEngine.cancel(processId)
     }
     private fun checkCancel() { if (cancelled) throw CancellationException() }
-    private fun runJob(url: String?, updating: Boolean, accountId: String?, analyzing: Boolean, selection: String?, audioOnly: Boolean, mobileApproved: Boolean, removedApprovedKey: String?) {
+    private fun runJob(itemKey: String?, url: String?, updating: Boolean, accountId: String?, analyzing: Boolean, selection: String?, audioOnly: Boolean, mobileApproved: Boolean, removedApprovedKey: String?) {
         val tasks = File(cacheDir, "downloads")
         val published = mutableListOf<Uri>()
         var finished = false
@@ -123,7 +124,14 @@ class DownloadService : Service() {
                     PikapikaProbe.tracks(sample)
                 } finally { sample.delete() }
             }
-            var gofile = if (GofileCenter.supports(url)) GofileCenter.resolve(url, ::checkCancel) else null
+            var gofile = if (GofileCenter.supports(url)) try {
+                GofileCenter.resolve(url, ::checkCancel)
+            } catch (folder: GofileCenter.Folder) {
+                check(analyzing) { "リンクを読み込み直してください。" }
+                result = DownloadState(message = "フォルダーから動画を選んでください。", source = url, items = folder.items)
+                finished = true
+                return
+            } else null
             checkCancel()
             val infoRequest = baseRequest(pikapika?.url ?: gofile?.url ?: url).addOption("--dump-single-json").addOption("--skip-download")
             if (pikapika != null) infoRequest.addOption("--referer", Pikapika.REFERER)
@@ -143,13 +151,20 @@ class DownloadService : Service() {
                     .addOption("--referer", compatible.referer)
                 YoutubeDL.execute(fallback, processId, null).out
             }
-            val info = when {
+            val responseJson = when {
                 pikapika != null -> pikapika.annotate(JSONObject(extracted), archiveDuration, archiveTracks!!).put("webpage_url", url).toString()
                 gofile != null -> gofile.annotate(JSONObject(extracted)).put("webpage_url", url).toString()
                 else -> extracted
             }
             checkCancel()
-            val media = MediaFormats.parse(url, JSONObject(info))
+            val candidates = MediaFormats.candidates(url, JSONObject(responseJson))
+            if (analyzing && candidates.size > 1) {
+                result = DownloadState(message = "動画を選んでください。", source = url, items = candidates.map { it.first })
+                finished = true
+                return
+            }
+            val (media, leaf) = if (analyzing) candidates.single() else MediaFormats.selected(candidates, itemKey)
+            val info = leaf.toString()
             if (analyzing) {
                 result = DownloadState(message = if (pikapika != null) "動画保存では背景と取得できた過去コメントを付けます。プレビューは元の音声・映像です。" else "形式を選んで保存できます。", preview = media)
                 finished = true
@@ -361,7 +376,12 @@ class DownloadService : Service() {
     }
     private fun baseRequest(url: String?): YoutubeDLRequest {
         val request = (if (url == null) YoutubeDLRequest(emptyList()) else YoutubeDLRequest(url))
-            .addOption("--ignore-config").addOption("--no-cache-dir").addOption("--no-playlist")
+            .addOption("--ignore-config").addOption("--no-cache-dir")
+            .apply {
+                if (url != null && MediaLink.detect(url)?.id == "x" && !url.contains("/spaces/")) addOption("--yes-playlist")
+                else addOption("--no-playlist")
+                if (url != null) addOption("--playlist-end", 100)
+            }
             // Timeout applies to a stalled network operation, not the complete video.
             .addOption("--socket-timeout", 60)
             .addOption("--retries", 5).addOption("--fragment-retries", 5)

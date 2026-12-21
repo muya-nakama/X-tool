@@ -78,6 +78,8 @@ object GofileCenter {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,120}"))) { "このサイトの動画ページのリンクを指定してください。" }
         return if (id.length > 6 && id.startsWith("a")) id.substring(1) else id
     }
+    class Folder(val items: List<MediaInfo>) : IllegalArgumentException("フォルダーから動画を選んでください。")
+
     fun resolve(url: String, checkCancel: () -> Unit = {}, read: (String) -> String = { get(it, checkCancel, referer(url)) }): GofileCenterMedia {
         return resolvePage(url, linkId(url), referer(url), serviceName(url), checkCancel, read)
     }
@@ -98,6 +100,36 @@ object GofileCenter {
         val endpoint = metadataEndpoint(javascript, pageReferer, id)
         checkCancel()
         val response = JSONObject(read(endpoint))
+        val data = obj(response.opt("data"))
+        val file = obj(obj(data.opt("info")).opt("netDiskInfo"))
+        if (response.optInt("code", -1) == 0 && obj(data.opt("rules")).optString("status", "0") == "0" &&
+            file.optString("isFolder").lowercase() in setOf("true", "1") &&
+            javascript.contains("/land-page/list_by_links_page") && endpoint.contains("/app-api/flow/land-page/getInfo")) {
+            val items = linkedMapOf<String, MediaInfo>()
+            val host = URI(pageReferer).host
+            val api = endpoint.substringBefore("/getInfo?") + "/list_by_links_page"
+            val sort = obj(data.opt("extraInfo")).optInt("sortOrder", 2)
+            for (number in 1..5) {
+                checkCancel()
+                val reply = JSONObject(read("$api?externalLinks=$id&pageNo=$number&pageSize=20&sortOrder=$sort&domain=$host"))
+                check(reply.optInt("code", -1) == 0) { "動画一覧を取得できませんでした。" }
+                val body = obj(reply.opt("data"))
+                val rows = reply.optJSONArray("data") ?: listOf("list", "records", "rows", "data").firstNotNullOfOrNull { body.optJSONArray(it) }
+                    ?: body.optJSONObject("page")?.optJSONArray("list") ?: break
+                for (index in 0 until minOf(20, rows.length())) {
+                    val row = rows.optJSONObject(index) ?: continue
+                    if (row.optString("isFolder").lowercase() in setOf("true", "1")) continue
+                    val child = listOf("externalLinks", "shortLink", "landingPage").map { row.optString(it, "") }
+                        .firstOrNull { it.matches(Regex("[A-Za-z0-9_-]{1,120}")) && it != id } ?: continue
+                    val cover = listOf("coverImage", "cover", "coverUrl", "thumbnail").firstNotNullOfOrNull { ThumbnailPolicy.imageUrl(row.optString(it)) }
+                    items[child] = MediaInfo(pageReferer + child, row.optString("name", row.optString("title", "動画")), cover,
+                        durationSeconds(row.optString("length", row.optString("duration"))), emptyList(), service)
+                }
+                if (rows.length() < 20 || number * 20 >= body.optInt("total", body.optInt("totalCount", body.optInt("count", Int.MAX_VALUE)))) break
+            }
+            require(items.isNotEmpty()) { "このフォルダーに選択できる動画がありません。" }
+            throw Folder(items.values.toList())
+        }
         return parse(id, response, service).copy(referer = pageReferer)
     }
     /** Only metadata APIs observed in the public page bundle; never ad or tracking scripts. */

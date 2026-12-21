@@ -22,6 +22,10 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private lateinit var input: EditText
     private lateinit var preview: Button
+    private lateinit var picker: Button
+    private var listState: DownloadState? = null
+    private var listDialog: AlertDialog? = null
+    private var autoPlayChoice = false
     private lateinit var read: Button
     private lateinit var save: Button
     private lateinit var status: TextView
@@ -91,6 +95,8 @@ class MainActivity : Activity() {
             if (clip != null && clip.itemCount > 0) input.setText(clip.getItemAt(0).coerceToText(this))
         })
         read = button("動画・音声を読み込む", ::analyze); body.addView(read)
+        picker = button("動画を選ぶ", ::showItems).apply { visibility = View.GONE }
+        body.addView(picker)
         thumbnail = ImageView(this).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
         body.addView(thumbnail, LinearLayout.LayoutParams(-1, dp(180)))
         thumbnailStatus = text("", 13f).apply { visibility = View.GONE }; body.addView(thumbnailStatus)
@@ -120,7 +126,7 @@ class MainActivity : Activity() {
         body.addView(text("v${BuildConfig.VERSION_NAME}", 12f))
         populateFormats()
         setContentView(ScrollView(this).apply { addView(body) })
-        StateHub.state.preview?.let { input.setText(it.url) }
+        (StateHub.state.preview?.url ?: StateHub.state.source)?.let { input.setText(it) }
         (lastNonConfigurationInstance as? SharePreviewFlow)?.let { retained ->
             retained.pendingUrl?.let { input.setText(it) }
             shareFlow = retained
@@ -163,6 +169,9 @@ class MainActivity : Activity() {
         if (shareFlow.takePreview(info.url)) preview.performClick()
     }
     private fun clearPreview(cancelShared: Boolean = true) {
+        listDialog?.dismiss()
+        listState = null
+        if (::picker.isInitialized) picker.visibility = View.GONE
         if (cancelShared) shareFlow.cancel()
         thumbnailJob?.interrupt(); thumbnailJob = null
         if (::thumbnailStatus.isInitialized) thumbnailStatus.visibility = View.GONE
@@ -230,7 +239,7 @@ class MainActivity : Activity() {
                 if (warning) "\n\nWi-Fi・有線接続ではありません。大きな通信量になる可能性があります。続けますか？" else "")
             .setPositiveButton("はい") { _, _ ->
                 launch(Intent(this, DownloadService::class.java).setAction(DownloadService.DOWNLOAD).putExtra("url", info.url)
-                    .putExtra("accountId", selectedAccount(info.url)).putExtra("format", choice.selector).putExtra("audio", choice.audio)
+                    .putExtra("accountId", selectedAccount(info.url)).putExtra("itemKey", info.identity).putExtra("format", choice.selector).putExtra("audio", choice.audio)
                     .putExtra("mobileApproved", warning).putExtra("removedApprovedKey", if (removed) key else null))
             }.setNegativeButton("戻る", null).show()
     }
@@ -240,14 +249,87 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 20)
         return runCatching { startForegroundService(job) }.onFailure { toast("開始できませんでした。画面を開いたまま再度お試しください。") }.isSuccess
     }
-    private fun render(s: DownloadState) {
-        if (shareFlow.acceptsResult(s.requestId) && s.preview != null && s.preview !== media && MediaLink.parse(input.text.toString()) == s.preview.url) {
-            media = s.preview
-            val m = s.preview
+    private fun choose(m: MediaInfo) {
+            media = m
             details.text = "${m.title}\n${MediaLink.detect(m.url)?.name ?: MediaLink.folder(m.url)} · ${m.duration.toInt() / 60}分${m.duration.toInt() % 60}秒"
             videoMode.isEnabled = m.choices.any { !it.audio }; audioMode.isEnabled = m.choices.any { it.audio }
             modes.check(if (videoMode.isEnabled) videoMode.id else audioMode.id)
             populateFormats(); loadThumbnail(m)
+        }
+
+    private fun showItems() {
+        val state = listState ?: return
+        if (StateHub.state.busy || listDialog?.isShowing == true) return
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+        val dialog = AlertDialog.Builder(this).setTitle("動画を選ぶ（" + state.items.size + "件）")
+            .setView(ScrollView(this).apply { addView(rows) }).setNegativeButton("閉じる", null).create()
+        listDialog = dialog
+        dialog.setOnDismissListener { pool.shutdownNow(); if (listDialog === dialog) listDialog = null }
+        state.items.forEachIndexed { i, item ->
+            val row = LinearLayout(this).apply {
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            val image = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+            row.addView(image, LinearLayout.LayoutParams(dp(94), dp(60)))
+            val seconds = item.duration.toInt()
+            val time = if (seconds > 0) "\n${seconds / 60}分${seconds % 60}秒" else ""
+            row.addView(TextView(this).apply {
+                text = "${i+1}. ${item.title}$time"; textSize = 15f
+                setPadding(dp(10), 0, 0, 0); maxLines = 4
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            rows.addView(row)
+            row.setOnClickListener {
+                if (state !== listState || StateHub.state.busy) return@setOnClickListener
+                dialog.dismiss()
+                if (item.choices.isEmpty()) {
+                    val shared = autoPlayChoice
+                    input.setText(item.url)
+                    if (shared) { shareFlow.accept(item.url); advanceSharedPreview() } else analyze()
+                    listState = state
+                    autoPlayChoice = shared
+                    picker.visibility = View.VISIBLE
+                } else {
+                    choose(item)
+                    val selected = state.copy(preview = item, message = "選択中：${i+1} / ${state.items.size}")
+                    listState = selected
+                    StateHub.publish(selected)
+                    if (autoPlayChoice && preview.isEnabled) preview.performClick()
+                }
+            }
+            if (item.thumbnail != null) pool.execute {
+                val bitmap = ThumbnailLoader.load(item) ?: return@execute
+                val small = android.graphics.Bitmap.createScaledBitmap(bitmap, dp(94), dp(60), true)
+                runOnUiThread { if (listDialog === dialog && !isDestroyed) image.setImageBitmap(small) }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun render(s: DownloadState) {
+        val currentUrl = MediaLink.parse(input.text.toString())
+        if (shareFlow.acceptsResult(s.requestId) && s.items.isNotEmpty() && currentUrl == s.source && s !== listState) {
+            autoPlayChoice = s.requestId != null
+            listState = s
+            picker.text = "動画を選ぶ（${s.items.size}件）"
+            picker.visibility = View.VISIBLE
+            if (s.preview == null) {
+                picker.post {
+                    if (resumed && listState === s) {
+                        if (s.items.size == 1 && s.items.first().choices.isEmpty()) {
+                            val shared = autoPlayChoice
+                            val child = s.items.first().url
+                            input.setText(child)
+                            if (shared) { shareFlow.accept(child); advanceSharedPreview() } else analyze()
+                        } else showItems()
+                    }
+                }
+            }
+        }
+        picker.isEnabled = !s.busy
+        if (shareFlow.acceptsResult(s.requestId) && s.preview != null && s.preview !== media && currentUrl == s.preview.url) {
+            choose(s.preview)
         }
         preview.isEnabled = !s.busy && (if (modes.checkedRadioButtonId == audioMode.id) media?.audioPreview else media?.preview) != null
         read.isEnabled = !s.busy; input.isEnabled = !s.busy
@@ -266,6 +348,7 @@ class MainActivity : Activity() {
         }
     }
     override fun onDestroy() {
+        listDialog?.dismiss()
         thumbnailJob?.interrupt(); thumbnailJob = null
         super.onDestroy()
     }
@@ -428,6 +511,6 @@ class MainActivity : Activity() {
     }
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
     companion object {
-        const val CHANGELOG = "v1.24 · 2026/12/13\n・TwimgFileで「ページ構成が変わった」と表示される問題を修正\n・前の版はv1.23へ切替可能\n\nv1.23 · 2026/12/07\n・Twitterfile.com の動画リンクに対応\n・前の版はv1.22へ切替可能\n\nv1.22 · 2026/12/04\n・ピカピカ動画へ配信背景と過去コメントを合成\n・コメントを取得できない場合は動画内と完了画面で案内\n・前の版はv1.21へ切替可能\n\nv1.21 · 2026/12/03\n・ピカピカの公開アーカイブに対応\n・音声のみ／映像付きの保存を選択\n・配信者ID別に保存\n・前の版はv1.20へ切替可能\n\nv1.20 · 2026/11/14\n・tweetjp.comの動画リンクに対応\n・保存先をtweetjp.comに分けて表示\n・分:秒形式の動画時間を読み取り\n・前の版はv1.19へ切替可能\n\nv1.19 · 2026/11/08\n・gofile.guru／gofile.bid／gofile.memeに対応\n・サイト別の取得先と保存先を追加\n・twfiles.comの取得方式を再確認\n・前の版はv1.18へ切替可能\n\nv1.18 · 2026/11/05\n・分割配信が取れないとき、別の保存エンジンで自動再試行\n・再試行で取得したファイルの長さを確認\n・前の版はv1.17へ切替可能\n\nv1.17 · 2026/11/05\n・分割配信を保存できない場合、順番に取り直す\n・配信データの取得失敗をわかりやすく表示\n・前の版はv1.16へ切替可能\n\nv1.16 · 2026/11/04\n・共有から開くと動画情報を自動取得\n・読み込み後にプレビューを自動表示\n・戻っただけでは自動再生を繰り返さない\n・前の版はv1.15へ切替可能\n\nv1.15 · 2026/11/01\n・設定を開くと更新情報を取り直すよう修正\n・配布元の古いキャッシュを使わないよう改善\n・アプリの更新ボタンを常に表示\n・前の版はv1.14へ切替可能\n\nv1.14 · 2026/11/01\n・保存前の動画・音声プレビューに対応\n・再生／一時停止／シーク操作\n・画面を離れると再生を停止\n・前の版はv1.13へ切替可能\n\nv1.13 · 2026/11/01\n・動画のサムネイル表示を改善\n・GoFile・TwFiles系の表紙画像に対応\n・サムネイルをタップすると拡大表示\n・前の版はv1.12へ切替可能\n\nv1.12 · 2026/10/26\n・TwimgFile（twimgfile.com）の動画リンクに対応\n・同じ仕組みのサイトを自動で追加確認\n・保存先をTwimgFileに分けて表示\n・前の版はv1.11へ切替可能\n\nv1.11 · 2026/10/25\n・TwFiles（twfiles.com）の個別動画リンクに対応\n・保存アプリの案内を経由せず動画情報を取得\n・保存先にTwFilesを表示\n・前の版はv1.10へ切替可能\n\nv1.10 · 2026/10/23\n・gofile.diyの動画リンクに対応\n・リンク元に合わせた通信処理へ変更\n・前の版はv1.09へ切替可能\n\nv1.09 · 2026/10/22\n・SpankBang専用の通信処理を追加（試験対応）\n・既存サイトの取得処理とログイン情報を維持\n・前の版はv1.08へ切替可能\n\nv1.08 · 2026/10/22\n・GoFile Centerの個別動画リンクに対応\n・リンクから動画と音声の形式を自動取得\n・パスワード付き・期限切れ・フォルダーは理由を表示\n・ログイン情報と詳細設定、保存記録を保持\n\nv1.07 · 2026/10/19\n・詳細設定を追加し、初回にパスワードを設定\n・次回からはパスワードで開き、画面を離れると再ロック\n・通常画面のログイン一覧を整理\n・ログイン情報・設定・保存記録を維持\n\nv1.06 · 2026/10/19\n・保存成功時に重複確認用の記録を端末内へ保持\n・同じ動画・音声・形式の保存先にファイルがあれば重複を通知\n・削除または移動済みなら案内して再ダウンロード\n・記録はこの版で保存したファイルから対象\n\nv1.05 · 2026/10/12\n・更新用の署名を固定する仕組み\n・アプリ内でAPKを取得して上書き更新\n・更新前に同じアプリ・署名か確認\n・v1.04以前は署名が異なるため、そのまま上書き不可\n\nv1.04 · 2026/10/12\n・通信の応答待ちを20秒から60秒へ\n・一時的な通信エラーの再試行を改善\n・取得に失敗した理由をわかりやすく表示\n\nv1.03 · 2026/10/11\n・MOVIE&AUDIO-TOOLへ名称変更\n・URLでサービスを自動判別\n・サムネイル、タイトル、長さ、画質と推定容量\n・動画／音声の形式選択、音声品質を保って保存\n・サービス別ログインとアカウント管理\n・起動時に本体・エンジンの更新を確認\n・最新版の項目は更新ボタン非表示\n・大容量保存時の通信警告\n・設定から旧版へ切替\n\nv1.02\n・Xの画面入力ログイン、複数アカウント管理\n・新旧版切替とアプリ更新確認\n\nv1.00\n・X動画、録音済みSpaceの保存"
+        const val CHANGELOG = "v1.25 · 2026/12/21\n・複数動画の一覧から選んで再生・保存（最大100件）\n・前の版はv1.24へ切替可能\n\nv1.24 · 2026/12/13\n・TwimgFileで「ページ構成が変わった」と表示される問題を修正\n・前の版はv1.23へ切替可能\n\nv1.23 · 2026/12/07\n・Twitterfile.com の動画リンクに対応\n・前の版はv1.22へ切替可能\n\nv1.22 · 2026/12/04\n・ピカピカ動画へ配信背景と過去コメントを合成\n・コメントを取得できない場合は動画内と完了画面で案内\n・前の版はv1.21へ切替可能\n\nv1.21 · 2026/12/03\n・ピカピカの公開アーカイブに対応\n・音声のみ／映像付きの保存を選択\n・配信者ID別に保存\n・前の版はv1.20へ切替可能\n\nv1.20 · 2026/11/14\n・tweetjp.comの動画リンクに対応\n・保存先をtweetjp.comに分けて表示\n・分:秒形式の動画時間を読み取り\n・前の版はv1.19へ切替可能\n\nv1.19 · 2026/11/08\n・gofile.guru／gofile.bid／gofile.memeに対応\n・サイト別の取得先と保存先を追加\n・twfiles.comの取得方式を再確認\n・前の版はv1.18へ切替可能\n\nv1.18 · 2026/11/05\n・分割配信が取れないとき、別の保存エンジンで自動再試行\n・再試行で取得したファイルの長さを確認\n・前の版はv1.17へ切替可能\n\nv1.17 · 2026/11/05\n・分割配信を保存できない場合、順番に取り直す\n・配信データの取得失敗をわかりやすく表示\n・前の版はv1.16へ切替可能\n\nv1.16 · 2026/11/04\n・共有から開くと動画情報を自動取得\n・読み込み後にプレビューを自動表示\n・戻っただけでは自動再生を繰り返さない\n・前の版はv1.15へ切替可能\n\nv1.15 · 2026/11/01\n・設定を開くと更新情報を取り直すよう修正\n・配布元の古いキャッシュを使わないよう改善\n・アプリの更新ボタンを常に表示\n・前の版はv1.14へ切替可能\n\nv1.14 · 2026/11/01\n・保存前の動画・音声プレビューに対応\n・再生／一時停止／シーク操作\n・画面を離れると再生を停止\n・前の版はv1.13へ切替可能\n\nv1.13 · 2026/11/01\n・動画のサムネイル表示を改善\n・GoFile・TwFiles系の表紙画像に対応\n・サムネイルをタップすると拡大表示\n・前の版はv1.12へ切替可能\n\nv1.12 · 2026/10/26\n・TwimgFile（twimgfile.com）の動画リンクに対応\n・同じ仕組みのサイトを自動で追加確認\n・保存先をTwimgFileに分けて表示\n・前の版はv1.11へ切替可能\n\nv1.11 · 2026/10/25\n・TwFiles（twfiles.com）の個別動画リンクに対応\n・保存アプリの案内を経由せず動画情報を取得\n・保存先にTwFilesを表示\n・前の版はv1.10へ切替可能\n\nv1.10 · 2026/10/23\n・gofile.diyの動画リンクに対応\n・リンク元に合わせた通信処理へ変更\n・前の版はv1.09へ切替可能\n\nv1.09 · 2026/10/22\n・SpankBang専用の通信処理を追加（試験対応）\n・既存サイトの取得処理とログイン情報を維持\n・前の版はv1.08へ切替可能\n\nv1.08 · 2026/10/22\n・GoFile Centerの個別動画リンクに対応\n・リンクから動画と音声の形式を自動取得\n・パスワード付き・期限切れ・フォルダーは理由を表示\n・ログイン情報と詳細設定、保存記録を保持\n\nv1.07 · 2026/10/19\n・詳細設定を追加し、初回にパスワードを設定\n・次回からはパスワードで開き、画面を離れると再ロック\n・通常画面のログイン一覧を整理\n・ログイン情報・設定・保存記録を維持\n\nv1.06 · 2026/10/19\n・保存成功時に重複確認用の記録を端末内へ保持\n・同じ動画・音声・形式の保存先にファイルがあれば重複を通知\n・削除または移動済みなら案内して再ダウンロード\n・記録はこの版で保存したファイルから対象\n\nv1.05 · 2026/10/12\n・更新用の署名を固定する仕組み\n・アプリ内でAPKを取得して上書き更新\n・更新前に同じアプリ・署名か確認\n・v1.04以前は署名が異なるため、そのまま上書き不可\n\nv1.04 · 2026/10/12\n・通信の応答待ちを20秒から60秒へ\n・一時的な通信エラーの再試行を改善\n・取得に失敗した理由をわかりやすく表示\n\nv1.03 · 2026/10/11\n・MOVIE&AUDIO-TOOLへ名称変更\n・URLでサービスを自動判別\n・サムネイル、タイトル、長さ、画質と推定容量\n・動画／音声の形式選択、音声品質を保って保存\n・サービス別ログインとアカウント管理\n・起動時に本体・エンジンの更新を確認\n・最新版の項目は更新ボタン非表示\n・大容量保存時の通信警告\n・設定から旧版へ切替\n\nv1.02\n・Xの画面入力ログイン、複数アカウント管理\n・新旧版切替とアプリ更新確認\n\nv1.00\n・X動画、録音済みSpaceの保存"
     }
 }

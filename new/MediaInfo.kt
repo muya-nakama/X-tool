@@ -6,6 +6,28 @@ import java.util.Locale
 data class MediaChoice(val selector: String, val label: String, val audio: Boolean, val bytes: Long?, val extension: String)
 data class MediaInfo(val url: String, val title: String, val thumbnail: String?, val duration: Double, val choices: List<MediaChoice>, val uploader: String, val identity: String = "", val thumbnails: List<String> = listOfNotNull(thumbnail), val thumbnailHeaders: Map<String, String> = emptyMap(), val preview: PreviewPlan? = null, val audioPreview: PreviewPlan? = null)
 object MediaFormats {
+    fun candidates(url: String, root: JSONObject): List<Pair<MediaInfo, JSONObject>> {
+        val entries = root.optJSONArray("entries") ?: return listOf(parse(url, root) to root)
+        val result = mutableListOf<Pair<MediaInfo, JSONObject>>()
+        for (i in 0 until minOf(entries.length(), 100)) {
+            val item = entries.optJSONObject(i) ?: continue
+            if (item.has("entries") || item.optString("id").isBlank()) continue
+            for (key in listOf("extractor_key", "extractor", "uploader", "uploader_id")) {
+                if (item.optString(key).isBlank() && root.optString(key).isNotBlank()) item.put(key, root.get(key))
+            }
+            if (item.optString("extractor_key").isBlank() && item.optString("extractor").isBlank())
+                item.put("extractor_key", java.net.URI(url).host)
+            val parsed = try { parse(url, item) } catch (_: IllegalArgumentException) { continue }
+            if (result.none { it.first.identity == parsed.identity }) result.add(parsed to item)
+        }
+        require(result.isNotEmpty()) { "この一覧に保存できる動画が見つかりませんでした。" }
+        return result
+    }
+
+    fun selected(items: List<Pair<MediaInfo, JSONObject>>, key: String?): Pair<MediaInfo, JSONObject> =
+        items.singleOrNull { it.first.identity == key }
+            ?: throw IllegalStateException("選んだ動画が見つかりません。リンクを読み込み直してください。")
+
     fun size(f: JSONObject, duration: Double): Long? {
         for (key in listOf("filesize", "filesize_approx")) { val n = f.optDouble(key, 0.0); if (n > 0 && n.isFinite()) return n.toLong() }
         val rate = f.optDouble("tbr", 0.0).takeIf { it > 0 } ?: (f.optDouble("abr", 0.0) + f.optDouble("vbr", 0.0))

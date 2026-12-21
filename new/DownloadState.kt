@@ -12,7 +12,9 @@ data class DownloadState(
     val file: Uri? = null,
     val mime: String? = null,
     val preview: MediaInfo? = null,
-    val requestId: String? = null
+    val requestId: String? = null,
+    val items: List<MediaInfo> = emptyList(),
+    val source: String? = null
 )
 
 // Screen state stays in memory. Successful file identities/locations are stored separately in DownloadHistoryStore.
